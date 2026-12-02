@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "64503151946",
+    "project_id": "study-alarm-70df6",
+    "storage_bucket": "study-alarm-70df6.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:64503151946:android:8cb28905f0821d0c8655b3",
+        "android_client_info": {
+          "package_name": "com.example.study_alarm"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "64503151946-sofk4ps5iqvibr3nqffgp0d7sl8ieatg.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.study_alarm",
+            "certificate_hash": "a50f4e2c057b15a012ae96964c339118d0c9f0a0"
+          }
+        },
+        {
+          "client_id": "64503151946-5d8tl7gf4gm1d85s0ecrq03j0sokctan.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAAavnC4KvnahSrCK5gtL2zjIjoSRvzdCI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "64503151946-5d8tl7gf4gm1d85s0ecrq03j0sokctan.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

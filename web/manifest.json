@@ -1,6 +1,6 @@
 {
-    "name": "study_alarm",
-    "short_name": "study_alarm",
+    "name": "Study Alarm",
+    "short_name": "Study Alarm",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

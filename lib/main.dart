@@ -1,8 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart' as fa;
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 // ===== main =====
-void main() => runApp(const StudyAlarmApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb) {
+    try {
+      await Firebase.initializeApp(); // doc cau hinh tu android/app/google-services.json
+    } catch (e) {
+      debugPrint('Firebase chua cau hinh: $e');
+    }
+  }
+  await AppStore.i.load();
+  runApp(const StudyAlarmApp());
+}
 
 class StudyAlarmApp extends StatelessWidget {
   const StudyAlarmApp({super.key});
@@ -13,13 +30,37 @@ class StudyAlarmApp extends StatelessWidget {
       title: 'Study Alarm',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF2F5BFF),
+        colorSchemeSeed: kBlue,
         useMaterial3: true,
+        scaffoldBackgroundColor: kBg,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: kBlue,
+          foregroundColor: Colors.white,
+          centerTitle: false,
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: kBlue,
+          indicatorColor: Colors.white,
+          iconTheme: WidgetStateProperty.resolveWith((st) => IconThemeData(
+              color: st.contains(WidgetState.selected) ? kBlue : Colors.white70)),
+          labelTextStyle: WidgetStateProperty.resolveWith((st) => TextStyle(
+              fontSize: 12,
+              color: Colors.white,
+              fontWeight: st.contains(WidgetState.selected)
+                  ? FontWeight.bold
+                  : FontWeight.normal)),
+        ),
+        floatingActionButtonTheme: const FloatingActionButtonThemeData(
+          backgroundColor: kBlue,
+          foregroundColor: Colors.white,
+        ),
         inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: Colors.white,
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
-      home: const LoginScreen(),
+      home: AppStore.i.current == null ? const LoginScreen() : const Shell(),
     );
   }
 }
@@ -55,6 +96,9 @@ class TaskItem {
   final String text;
   bool done;
   TaskItem(this.text, {this.done = false});
+  Map<String, dynamic> toJson() => {'text': text, 'done': done};
+  factory TaskItem.fromJson(Map<String, dynamic> j) =>
+      TaskItem(j['text'] as String? ?? '', done: j['done'] as bool? ?? false);
 }
 
 class Event {
@@ -86,6 +130,41 @@ class Event {
 
   DateTime startOn(DateTime d) =>
       DateTime(d.year, d.month, d.day, start.hour, start.minute);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'date': date.toIso8601String(),
+        'start': start.hour * 60 + start.minute,
+        'end': end == null ? null : end!.hour * 60 + end!.minute,
+        'category': category.index,
+        'repeat': repeat.index,
+        'remindBefore': remindBefore,
+        'location': location,
+        'note': note,
+        'tasks': [for (final t in tasks) t.toJson()],
+      };
+
+  factory Event.fromJson(Map<String, dynamic> j) {
+    TimeOfDay tod(int m) => TimeOfDay(hour: m ~/ 60, minute: m % 60);
+    final end = j['end'] as int?;
+    return Event(
+      id: j['id'] as String,
+      title: j['title'] as String? ?? '',
+      date: DateTime.tryParse(j['date'] as String? ?? '') ?? DateTime.now(),
+      start: tod(j['start'] as int? ?? 0),
+      end: end == null ? null : tod(end),
+      category: Category.values[j['category'] as int? ?? 0],
+      repeat: Repeat.values[j['repeat'] as int? ?? 0],
+      remindBefore: j['remindBefore'] as int? ?? 15,
+      location: j['location'] as String? ?? '',
+      note: j['note'] as String? ?? '',
+      tasks: [
+        for (final t in (j['tasks'] as List? ?? const []))
+          TaskItem.fromJson(Map<String, dynamic>.from(t as Map))
+      ],
+    );
+  }
 }
 
 String two(int n) => n.toString().padLeft(2, '0');
@@ -104,6 +183,21 @@ class User {
   int year;
   User(this.name, this.email, this.password,
       {this.faculty = '', this.year = 1});
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'email': email,
+        'password': password,
+        'faculty': faculty,
+        'year': year,
+      };
+  factory User.fromJson(Map<String, dynamic> j) => User(
+        j['name'] as String? ?? '',
+        j['email'] as String? ?? '',
+        j['password'] as String? ?? '',
+        faculty: j['faculty'] as String? ?? '',
+        year: j['year'] as int? ?? 1,
+      );
 }
 
 class AppSettings {
@@ -113,45 +207,28 @@ class AppSettings {
   bool vibrate = true;
   bool ringOnSilent = false;
   bool googleSync = true;
+
+  Map<String, dynamic> toJson() => {
+        'defaultRemind': defaultRemind,
+        'ringtone': ringtone,
+        'dismiss': dismiss,
+        'vibrate': vibrate,
+        'ringOnSilent': ringOnSilent,
+        'googleSync': googleSync,
+      };
+  void readJson(Map<String, dynamic> j) {
+    defaultRemind = j['defaultRemind'] as int? ?? defaultRemind;
+    ringtone = j['ringtone'] as String? ?? ringtone;
+    dismiss = j['dismiss'] as String? ?? dismiss;
+    vibrate = j['vibrate'] as bool? ?? vibrate;
+    ringOnSilent = j['ringOnSilent'] as bool? ?? ringOnSilent;
+    googleSync = j['googleSync'] as bool? ?? googleSync;
+  }
 }
 
 /// Du lieu luu trong bo nho (chua co CSDL/backend).
 class AppStore extends ChangeNotifier {
-  AppStore._() {
-    final now = DateTime.now();
-    final tom = now.add(const Duration(days: 1));
-    TimeOfDay t(int h, int m) => TimeOfDay(hour: h, minute: m);
-    events.addAll([
-      Event(id: '1', title: 'Lập trình thiết bị di động', date: now,
-          start: t(13, 30), end: t(15, 0), category: Category.study,
-          repeat: Repeat.weekly, remindBefore: 15, location: 'B4-302'),
-      Event(id: '2', title: 'Ca làm quán cà phê', date: now,
-          start: t(16, 0), end: t(20, 0), category: Category.work,
-          remindBefore: 30),
-      Event(id: '3', title: 'Ôn Vật lý đại cương', date: now,
-          start: t(21, 0), category: Category.study, location: 'Tự học'),
-      Event(id: '4', title: 'Nộp báo cáo Lập trình', date: now,
-          start: t(23, 59), category: Category.deadline, remindBefore: 30,
-          note: 'Nộp file PDF lên hệ thống LMS, đặt tên theo mẫu MSSV_HoTen.',
-          tasks: [
-            TaskItem('Viết phần mở đầu', done: true),
-            TaskItem('Chạy thử và chụp kết quả', done: true),
-            TaskItem('Kiểm tra trích dẫn'),
-            TaskItem('Xuất PDF và nộp'),
-          ]),
-      Event(id: '5', title: 'Cấu trúc dữ liệu', date: tom,
-          start: t(7, 30), end: t(10, 0), category: Category.study,
-          location: 'A2-204'),
-      Event(id: '6', title: 'Tiếng Anh chuyên ngành', date: tom,
-          start: t(13, 0), end: t(15, 0), category: Category.study,
-          location: 'C5 101'),
-      Event(id: '7', title: 'Gia sư Toán lớp 9', date: tom,
-          start: t(17, 30), end: t(19, 0), category: Category.work,
-          location: 'Quận 10'),
-      Event(id: '8', title: 'Nộp bài tập Xác suất', date: tom,
-          start: t(23, 59), category: Category.deadline, remindBefore: 60),
-    ]);
-  }
+  AppStore._();
 
   static final AppStore i = AppStore._();
 
@@ -162,10 +239,65 @@ class AppStore extends ChangeNotifier {
   User? current;
   final List<Event> events = [];
   final AppSettings settings = AppSettings();
-  int focusMinutes = 0; // cong them vao so lieu mau 12h40m
+  int focusMinutes = 0; // tong so phut tap trung
+
+  // ---- Luu tru (shared_preferences) ----
+  static const _key = 'study_alarm_data_v2';
+
+  Future<void> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_key);
+      if (raw == null) return; // lan dau: dung du lieu mau
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      users
+        ..clear()
+        ..addAll([
+          for (final u in (j['users'] as List? ?? const []))
+            User.fromJson(Map<String, dynamic>.from(u as Map))
+        ]);
+      events
+        ..clear()
+        ..addAll([
+          for (final e in (j['events'] as List? ?? const []))
+            Event.fromJson(Map<String, dynamic>.from(e as Map))
+        ]);
+      settings.readJson(Map<String, dynamic>.from(j['settings'] as Map? ?? {}));
+      focusMinutes = j['focusMinutes'] as int? ?? 0;
+      final email = j['current'] as String?;
+      current = null;
+      for (final u in users) {
+        if (u.email == email) current = u;
+      }
+    } catch (_) {
+      // du lieu hong -> giu du lieu mau
+    }
+  }
+
+  Future<void> _save() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          _key,
+          jsonEncode({
+            'users': [for (final u in users) u.toJson()],
+            'events': [for (final e in events) e.toJson()],
+            'settings': settings.toJson(),
+            'focusMinutes': focusMinutes,
+            'current': current?.email,
+          }));
+    } catch (_) {}
+  }
+
+  @override
+  void notifyListeners() {
+    super.notifyListeners();
+    _save();
+  }
 
   // ---- Tai khoan ----
   bool login(String email, String pass) {
+    if (pass.isEmpty) return false;
     for (final u in users) {
       if (u.email == email && u.password == pass) {
         current = u;
@@ -187,8 +319,45 @@ class AppStore extends ChangeNotifier {
 
   bool emailExists(String email) => users.any((u) => u.email == email);
 
+  static final GoogleSignIn google = GoogleSignIn(scopes: ['email']);
+
+  /// Dang nhap Google qua Firebase Authentication. Tra ve loi, null neu ok.
+  Future<String?> loginWithGoogle() async {
+    if (kIsWeb) return 'Đăng nhập Google hiện chỉ hỗ trợ trên Android';
+    if (Firebase.apps.isEmpty) {
+      return 'Chưa cấu hình Firebase (thiếu google-services.json)';
+    }
+    try {
+      final acc = await google.signIn();
+      if (acc == null) return 'Đã huỷ đăng nhập Google';
+      final auth = await acc.authentication;
+      final cred = fa.GoogleAuthProvider.credential(
+          idToken: auth.idToken, accessToken: auth.accessToken);
+      final res = await fa.FirebaseAuth.instance.signInWithCredential(cred);
+      final email = res.user?.email ?? acc.email;
+      final name = res.user?.displayName ?? acc.displayName ?? email.split('@').first;
+      User? u;
+      for (final x in users) {
+        if (x.email.toLowerCase() == email.toLowerCase()) u = x;
+      }
+      if (u == null) {
+        u = User(name, email, '');
+        users.add(u);
+      }
+      current = u;
+      notifyListeners();
+      return null;
+    } catch (e) {
+      return 'Không đăng nhập được Google: $e';
+    }
+  }
+
   void logout() {
     current = null;
+    try {
+      google.signOut();
+      if (Firebase.apps.isNotEmpty) fa.FirebaseAuth.instance.signOut();
+    } catch (_) {}
     notifyListeners();
   }
 
@@ -242,7 +411,8 @@ class AppStore extends ChangeNotifier {
 // ===== screens/widgets.dart =====
 const kBlue = Color(0xFF2F5BFF);
 const kNavy = Color(0xFF0F1B33);
-const kSoft = Color(0xFFF1F4FA);
+const kSoft = Colors.white; // the/khung trang tren nen xanh
+const kBg = Color(0xFFDCE6FF); // nen xanh nhat cua app
 
 const weekdayFull = [
   'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'
@@ -465,6 +635,18 @@ class _LoginScreenState extends State<LoginScreen> {
   final _pass = TextEditingController(text: '123456');
   bool _hide = true;
 
+  Future<void> _google() async {
+    final err = await AppStore.i.loginWithGoogle();
+    if (!mounted) return;
+    if (err == null) {
+      Navigator.pushReplacement(
+          context, MaterialPageRoute(builder: (_) => const Shell()));
+    } else {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(err)));
+    }
+  }
+
   void _submit() {
     if (!_form.currentState!.validate()) return;
     if (AppStore.i.login(_email.text.trim(), _pass.text)) {
@@ -553,9 +735,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             Text('hoặc', style: TextStyle(color: Colors.black54))),
                   ),
                   OutlinedButton(
-                    onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                            content: Text('Đăng nhập Google (mô phỏng)'))),
+                    onPressed: _google,
                     style: OutlinedButton.styleFrom(
                         minimumSize: const Size.fromHeight(48)),
                     child: const Text('Tiếp tục với Google'),
@@ -645,7 +825,7 @@ class TodayTab extends StatelessWidget {
             list.where((e) => e.startOn(now).isAfter(now)).toList();
         final next = upcoming.isEmpty ? null : upcoming.first;
         final name = s.current?.name ?? '';
-        final first = name.trim().isEmpty ? '' : name.trim().split(' ').last;
+        final first = name.trim().isEmpty ? 'bạn' : name.trim().split(' ').last;
 
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
@@ -988,7 +1168,7 @@ class _EventFormScreenState extends State<EventFormScreen> {
             _label('Địa điểm'),
             TextFormField(
               controller: _place,
-              decoration: const InputDecoration(hintText: 'Ví dụ: B4-302'),
+              decoration: const InputDecoration(),
             ),
             _label('Lặp lại'),
             Wrap(spacing: 8, children: [
@@ -1395,8 +1575,12 @@ class _FocusTabState extends State<FocusTab> {
 class StatsTab extends StatelessWidget {
   const StatsTab({super.key});
 
-  // So lieu mau (gio hoc moi ngay T2..CN)
-  static const _daily = [4.0, 6.5, 3.0, 8.0, 3.5, 1.5, 1.0];
+  static int _dur(Event e) {
+    if (e.end == null) return 0;
+    final a = e.start.hour * 60 + e.start.minute;
+    final b = e.end!.hour * 60 + e.end!.minute;
+    return b > a ? b - a : 0;
+  }
 
   Widget _card(String big, String small) => Expanded(
         child: Container(
@@ -1433,25 +1617,50 @@ class StatsTab extends StatelessWidget {
     return ListenableBuilder(
       listenable: AppStore.i,
       builder: (context, _) {
-        final focus = 760 + AppStore.i.focusMinutes; // 12h40m + phien moi
-        final today = DateTime.now().weekday - 1;
+        final s = AppStore.i;
+        final now = DateTime.now();
+        final today = now.weekday - 1;
+        final monday = DateTime(now.year, now.month, now.day)
+            .subtract(Duration(days: today));
+        final daily = List<int>.filled(7, 0);
+        var study = 0, work = 0, count = 0;
+        for (var i = 0; i < 7; i++) {
+          for (final e in s.eventsOn(monday.add(Duration(days: i)))) {
+            count++;
+            final d = _dur(e);
+            if (e.category == Category.study) {
+              study += d;
+              daily[i] += d;
+            } else if (e.category == Category.work) {
+              work += d;
+            }
+          }
+        }
+        var tasks = 0, done = 0;
+        for (final e in s.events) {
+          tasks += e.tasks.length;
+          done += e.tasks.where((t) => t.done).length;
+        }
+        final maxDay = daily.fold<int>(0, (a, b) => a > b ? a : b);
+        final total = study + work;
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
             const Text('Thống kê tuần',
                 style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-            const Text('Số liệu mẫu', style: TextStyle(color: Colors.black54)),
+            const Text('Tính từ lịch và phiên tập trung của bạn',
+                style: TextStyle(color: Colors.black54)),
             const SizedBox(height: 16),
             Row(children: [
-              _card(hm(focus), 'Giờ tập trung'),
+              _card(hm(s.focusMinutes), 'Giờ tập trung'),
               const SizedBox(width: 8),
-              _card('86%', 'Đúng giờ'),
+              _card('$count', 'Sự kiện tuần này'),
             ]),
             const SizedBox(height: 8),
             Row(children: [
-              _card('5 ngày', 'Chuỗi đúng giờ'),
+              _card('$done/$tasks', 'Việc đã xong'),
               const SizedBox(width: 8),
-              _card('${AppStore.i.upcomingDeadlines()}', 'Deadline sắp tới'),
+              _card('${s.upcomingDeadlines()}', 'Deadline sắp tới'),
             ]),
             const SizedBox(height: 20),
             const Text('GIỜ HỌC MỖI NGÀY',
@@ -1467,9 +1676,11 @@ class StatsTab extends StatelessWidget {
                     Column(mainAxisAlignment: MainAxisAlignment.end, children: [
                       Container(
                         width: 28,
-                        height: _daily[i] * 11,
+                        height: maxDay == 0
+                            ? 4.0
+                            : (daily[i] / maxDay * 88).clamp(4, 88).toDouble(),
                         decoration: BoxDecoration(
-                          color: i == today ? kBlue : const Color(0xFFD9E0F5),
+                          color: i == today ? kBlue : Colors.white,
                           borderRadius: BorderRadius.circular(6),
                         ),
                       ),
@@ -1482,8 +1693,10 @@ class StatsTab extends StatelessWidget {
             const SizedBox(height: 20),
             const Text('THEO LOẠI',
                 style: TextStyle(fontSize: 12, color: Colors.black54)),
-            _bar('Học', '9h 10m', 0.72, const Color(0xFF2F5BFF)),
-            _bar('Làm thêm', '3h 30m', 0.28, const Color(0xFF12B886)),
+            _bar('Học', hm(study), total == 0 ? 0 : study / total,
+                const Color(0xFF2F5BFF)),
+            _bar('Làm thêm', hm(work), total == 0 ? 0 : work / total,
+                const Color(0xFF12B886)),
           ],
         );
       },
@@ -1573,16 +1786,19 @@ class ProfileTab extends StatelessWidget {
                   Text(u.name,
                       style: const TextStyle(
                           fontSize: 20, fontWeight: FontWeight.bold)),
-                  Text('${u.faculty} Năm ${u.year}'.trim(),
+                  Text(u.email,
                       style: const TextStyle(color: Colors.black54)),
+                  if (u.faculty.isNotEmpty)
+                    Text('${u.faculty} · Năm ${u.year}',
+                        style: const TextStyle(color: Colors.black54)),
                 ]),
               ),
             ]),
             const SizedBox(height: 16),
             Row(children: [
-              _stat('5 ngày', 'Chuỗi hiện tại'),
+              _stat('${AppStore.i.events.length}', 'Sự kiện đã tạo'),
               const SizedBox(width: 8),
-              _stat('21 ngày', 'Chuỗi dài nhất'),
+              _stat(hm(AppStore.i.focusMinutes), 'Giờ tập trung'),
             ]),
             const SizedBox(height: 16),
             const Text('TÀI KHOẢN',
@@ -1652,6 +1868,12 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final s = AppStore.i.settings;
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    AppStore.i.changed(); // luu cai dat ngay khi thay doi
+  }
 
   Widget _drop(String label, String value, List<String> items,
       ValueChanged<String> onChanged) {
